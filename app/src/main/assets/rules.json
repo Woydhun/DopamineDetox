@@ -1,0 +1,27 @@
+{
+  "package": "com.instagram.android",
+  "inboxUrl": "https://www.instagram.com/direct/inbox/",
+  "escapeTabId": "feed_tab",
+  "defaultDecision": "ALLOW",
+  "screens": [
+    {
+      "name": "reel_sent_in_dm",
+      "decision": "ONE_REEL",
+      "requiredIds": ["clips_viewer_view_pager", "emoji_reaction_container"],
+      "forbiddenIds": ["tab_bar", "clips_tab", "comment_composer_inner_layout"],
+      "identityIds": ["clips_author_username", "clips_caption_component"]
+    },
+    {
+      "name": "any_other_reel",
+      "decision": "BLOCK",
+      "anyOfIds": ["clips_viewer_view_pager", "root_clips_layout"]
+    },
+    {
+      "name": "reel_in_feed",
+      "decision": "REFRESH",
+      "requiredIds": ["video_container"],
+      "anyOfIds": ["row_feed_*"],
+      "measureId": "video_container"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DM Gate</string>
+    <string name="service_description">Closes Instagram reels as soon as they open, except a reel a friend sent you in a DM. It reads which Instagram screen is open; nothing leaves your phone.</string>
+</resources>
