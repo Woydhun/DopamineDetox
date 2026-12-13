@@ -40,12 +40,23 @@ object ScreenClassifier {
 
             if (rule.decision != Decision.ONE_REEL) return Verdict(rule.decision, rule)
             val key = rule.identityIds.joinToString("|") { probe.text(it).orEmpty() }
-            // Without identifying text the next-reel swipe can't be caught, so fail closed.
-            return if (key.replace("|", "").isBlank()) Verdict(Decision.BLOCK, rule)
+            // Without identifying text the next-reel swipe can't be caught, so fail closed,
+            // unless swiping is allowed anyway.
+            return if (key.replace("|", "").isBlank() && !rule.allowSwipe) Verdict(Decision.BLOCK, rule)
             else Verdict(Decision.ONE_REEL, rule, reelKey = key)
         }
         return Verdict(rules.defaultDecision)
     }
 
     fun classify(seen: List<Seen>, rules: Rules): Verdict = classify(SeenProbe(seen), rules)
+
+    /**
+     * A video whose rule needs a certain screen right before it (TikTok: the chat) is blocked when
+     * it wasn't opened from there. Once a video is being watched ([reelKey] set) this no longer applies.
+     */
+    fun applyOnlyAfter(verdict: Verdict, reelKey: String?, lastScreenRule: String?): Verdict {
+        val after = verdict.rule?.onlyAfter ?: return verdict
+        val opened = verdict.decision == Decision.ONE_REEL && reelKey == null
+        return if (opened && lastScreenRule != after) verdict.copy(decision = Decision.BLOCK) else verdict
+    }
 }

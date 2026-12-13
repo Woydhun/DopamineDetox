@@ -13,12 +13,17 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 class GateService : AccessibilityService() {
 
+    /** One rule set per app (one JSON file each in assets/rules), keyed by package name. */
+    private lateinit var allRules: Map<String, Rules>
+    /** The rule set of the app currently on screen. */
     private lateinit var rules: Rules
     private val handler = Handler(Looper.getMainLooper())
     private val check = Runnable { pending = false; evaluate() }
     private var pending = false
 
     private var reelKey: String? = null
+    /** Name of the last allowed screen's rule, for ONE_REEL rules with `onlyAfter`. */
+    private var lastScreenRule: String? = null
     private var blockStreak = 0
     private var blocksInRow = 0
     private var lastBlockAt = 0L
@@ -27,12 +32,22 @@ class GateService : AccessibilityService() {
     private var lastFeedActionAt = 0L
 
     override fun onServiceConnected() {
-        rules = Rules.parse(assets.open("rules.json").bufferedReader().use { it.readText() })
+        allRules = assets.list("rules").orEmpty()
+            .map { file -> Rules.parse(assets.open("rules/$file").bufferedReader().use { it.readText() }) }
+            .associateBy { it.packageName }
         Watchdog.schedule(this)
     }
 
+    /** Last activity/dialog class each app reported; more stable than TikTok's scrambled view IDs. */
+    private val windowClass = HashMap<String, String>()
+
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (!::rules.isInitialized) return
+        if (!::allRules.isInitialized) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()
+            val cls = event.className?.toString()
+            if (pkg != null && cls != null) windowClass[pkg] = cls
+        }
         schedule(THROTTLE_MS)
     }
 
@@ -55,15 +70,21 @@ class GateService : AccessibilityService() {
 
     private fun evaluate() {
         val root = rootInActiveWindow ?: return
-        if (root.packageName != rules.packageName) {
-            reelKey = null; blockStreak = 0; lastSummary = ""
-            return
+        val app = allRules[root.packageName?.toString()]
+        if (app == null || !::rules.isInitialized || app !== rules) {
+            // Left a watched app or switched to another one: start fresh.
+            reelKey = null; blockStreak = 0; blocksInRow = 0; lastSummary = ""; lastScreenRule = null
         }
+        rules = app ?: return
         val probe = LiveProbe(root)
         val verdict = ScreenClassifier.classify(probe, rules)
 
         if (BuildConfig.LEARN_MODE) {
-            Log.i(TAG, "${verdict.decision} rule=${verdict.rule?.name} ids=${probe.allIds()}")
+            Log.i(
+                TAG,
+                "${rules.packageName} ${verdict.decision} rule=${verdict.rule?.name} " +
+                    "class=${windowClass[rules.packageName]} selected=${selectedLabels(root)} ids=${probe.allIds()}",
+            )
             return
         }
         act(verdict, root)
@@ -101,26 +122,27 @@ class GateService : AccessibilityService() {
         fun allIds() = walk().map { it.id }.distinct().sorted()
     }
 
-    private fun act(verdict: Verdict, root: AccessibilityNodeInfo) {
+    private fun act(classified: Verdict, root: AccessibilityNodeInfo) {
+        val verdict = ScreenClassifier.applyOnlyAfter(classified, reelKey, lastScreenRule)
         if (verdict.decision != Decision.BLOCK) {
             blockStreak = 0
             // The last block worked (we left the reel), so a new reel starts again at the gentlest action.
             blocksInRow = 0
         }
         when (verdict.decision) {
-            Decision.ALLOW -> reelKey = null
-            Decision.REFRESH -> { reelKey = null; handleFeedReel(verdict.rule!!, root) }
+            Decision.ALLOW -> { reelKey = null; lastScreenRule = verdict.rule?.name }
+            Decision.REFRESH -> { reelKey = null; lastScreenRule = verdict.rule?.name; handleFeedReel(verdict.rule!!, root) }
             Decision.ONE_REEL -> {
                 val key = verdict.reelKey!!
                 when (reelKey) {
                     null -> reelKey = key
                     key -> Unit
-                    else -> block("swiped to another reel", root)
+                    else -> if (verdict.rule?.allowSwipe == true) reelKey = key else block("swiped to another reel", root)
                 }
             }
             Decision.BLOCK -> {
                 // Screens are half-built mid-transition; act only if two checks in a row say BLOCK.
-                if (++blockStreak >= 2) block("screen not allowed: ${verdict.rule?.name ?: "unknown"}", root)
+                if (++blockStreak >= (verdict.rule?.confirmChecks ?: rules.confirmChecks)) block("screen not allowed: ${verdict.rule?.name ?: "unknown"}", root)
                 else schedule(RECHECK_MS)
             }
         }
@@ -136,8 +158,9 @@ class GateService : AccessibilityService() {
         lastBlockAt = now
         blockStreak = 0
         reelKey = null
+        lastScreenRule = null
         val action = when (blocksInRow++) {
-            0 -> if (tapEscapeTab(root)) "tapped Home tab" else "Back".also { performGlobalAction(GLOBAL_ACTION_BACK) }
+            0 -> if (tapEscapeTab(root)) "tapped tab" else "Back".also { performGlobalAction(GLOBAL_ACTION_BACK) }
             1 -> "opened inbox".also { openInbox() }
             else -> "went home".also { performGlobalAction(GLOBAL_ACTION_HOME) }
         }
@@ -179,18 +202,36 @@ class GateService : AccessibilityService() {
     }
 
     private fun tapEscapeTab(root: AccessibilityNodeInfo): Boolean {
-        val id = rules.escapeTabId ?: return false
-        var node = root.findAccessibilityNodeInfosByViewId("${rules.packageName}:id/$id")
-            .firstOrNull { it.isVisibleToUser }
+        val byId = rules.escapeTabId?.let { id ->
+            root.findAccessibilityNodeInfosByViewId("${rules.packageName}:id/$id")
+        }.orEmpty()
+        val byText = rules.escapeTabTexts.flatMap { root.findAccessibilityNodeInfosByText(it) }
+        var node = (byId + byText).firstOrNull { it.isVisibleToUser }
         while (node != null && !node.isClickable) node = node.parent
         return node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
     }
 
     private fun openInbox() {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rules.inboxUrl))
+        val url = rules.inboxUrl ?: return run { performGlobalAction(GLOBAL_ACTION_HOME) }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .setPackage(rules.packageName)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(intent) }.onFailure { performGlobalAction(GLOBAL_ACTION_HOME) }
+    }
+
+    /** Labels of selected views, e.g. the active bottom tab. Learn build only. */
+    private fun selectedLabels(root: AccessibilityNodeInfo): List<String> {
+        val out = ArrayList<String>()
+        val stack = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        var visited = 0
+        while (stack.isNotEmpty() && visited++ < MAX_NODES) {
+            val node = stack.removeLast()
+            if (node.isSelected && node.isVisibleToUser) {
+                (node.contentDescription ?: node.text)?.toString()?.let { out.add("${node.viewIdResourceName?.substringAfter(":id/")}=$it") }
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(stack::add)
+        }
+        return out
     }
 
     private fun collect(root: AccessibilityNodeInfo): List<Seen> {

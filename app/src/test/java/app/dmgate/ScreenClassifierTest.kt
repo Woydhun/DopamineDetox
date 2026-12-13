@@ -8,8 +8,8 @@ import org.junit.Test
 /** ID sets below are trimmed from real screens recorded with the learn build. */
 class ScreenClassifierTest {
 
-    // The real shipped rules, so a bad edit to rules.json fails here.
-    private val rules = Rules.parse(File("src/main/assets/rules.json").readText())
+    // The real shipped rules, so a bad edit to the rules file fails here.
+    private val rules = Rules.parse(File("src/main/assets/rules/instagram.json").readText())
 
     private val tabBar = listOf("tab_bar", "feed_tab", "clips_tab", "direct_tab", "search_tab", "profile_tab")
 

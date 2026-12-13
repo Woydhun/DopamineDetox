@@ -20,14 +20,25 @@ data class ScreenRule(
     val identityIds: List<String> = emptyList(),
     /** REFRESH: act only when this view (the playing video) covers enough of the screen. */
     val measureId: String? = null,
+    /** ONE_REEL: only allow a new video if the screen just before matched this rule (e.g. the chat). */
+    val onlyAfter: String? = null,
+    /** BLOCK: checks in a row before acting, overriding the app's; high for loading screens. */
+    val confirmChecks: Int? = null,
+    /** ONE_REEL: swiping to other videos is fine (TikTok chat videos: the next one is another video the friend sent). */
+    val allowSwipe: Boolean = false,
 )
 
 data class Rules(
     val packageName: String,
-    val inboxUrl: String,
+    /** Link that opens the app's DM inbox; without one, the last resort is leaving the app. */
+    val inboxUrl: String?,
     val screens: List<ScreenRule>,
     /** On a blocked screen with this view (the Home tab in the bottom bar), tap it instead of Back. */
     val escapeTabId: String? = null,
+    /** Same, found by label (any of these, substring, any case) when the app scrambles its view IDs. */
+    val escapeTabTexts: List<String> = emptyList(),
+    /** How many checks in a row must say BLOCK before acting; more rides out loading screens. */
+    val confirmChecks: Int = 2,
     /** What a screen that matches no rule gets. */
     val defaultDecision: Decision = Decision.BLOCK,
 ) {
@@ -41,9 +52,11 @@ data class Rules(
             require(default == Decision.ALLOW || default == Decision.BLOCK) { "defaultDecision must be ALLOW or BLOCK" }
             return Rules(
                 root.getString("package"),
-                root.getString("inboxUrl"),
+                root.optString("inboxUrl").ifEmpty { null },
                 screens,
                 root.optString("escapeTabId").ifEmpty { null },
+                root.strings("escapeTabTexts"),
+                root.optInt("confirmChecks", 2).coerceAtLeast(1),
                 default,
             )
         }
@@ -57,6 +70,9 @@ data class Rules(
                 forbiddenIds = o.strings("forbiddenIds"),
                 identityIds = o.strings("identityIds"),
                 measureId = o.optString("measureId").ifEmpty { null },
+                onlyAfter = o.optString("onlyAfter").ifEmpty { null },
+                allowSwipe = o.optBoolean("allowSwipe", false),
+                confirmChecks = if (o.has("confirmChecks")) o.getInt("confirmChecks").coerceAtLeast(1) else null,
             )
             // A rule with no positive condition would match every screen.
             require(rule.requiredIds.isNotEmpty() || rule.anyOfIds.isNotEmpty()) {

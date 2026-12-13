@@ -1,0 +1,35 @@
+{
+  "package": "com.zhiliaoapp.musically",
+  "defaultDecision": "BLOCK",
+  "confirmChecks": 3,
+  "escapeTabTexts": ["Inbox", "Beérkezett", "Üzenetek"],
+  "screens": [
+    {
+      "name": "chat",
+      "decision": "ALLOW",
+      "anyOfIds": ["ui_slot_input_layout_redesign"],
+      "forbiddenIds": ["player_view"]
+    },
+    {
+      "name": "video_sent_in_chat",
+      "decision": "ONE_REEL",
+      "requiredIds": ["player_view"],
+      "identityIds": ["title", "tv_post_time", "user_avatar"],
+      "onlyAfter": "chat",
+      "allowSwipe": true
+    },
+    {
+      "name": "player_loading",
+      "decision": "BLOCK",
+      "requiredIds": ["viewpager_container"],
+      "forbiddenIds": ["player_view"],
+      "confirmChecks": 25
+    },
+    {
+      "name": "inbox",
+      "decision": "ALLOW",
+      "requiredIds": ["user_name", "v_status_bar"],
+      "forbiddenIds": ["player_view", "tt_profile_full_screen", "view_profile", "upload_work", "video_info_container", "tv_bar_search"]
+    }
+  ]
+}
