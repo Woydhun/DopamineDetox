@@ -2,14 +2,23 @@ package app.dmgate
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 
 class GateService : AccessibilityService() {
 
@@ -31,10 +40,16 @@ class GateService : AccessibilityService() {
     private var lastRefreshAt = -REFRESH_WINDOW_MS
     private var lastFeedActionAt = 0L
 
+    // Taper: after the pause screen's "Continue", blocked content is allowed while today's time lasts.
+    private var sessionPkg: String? = null
+    private var lastSpendAt = 0L
+    private var lastUsedUpToastAt = -USED_UP_TOAST_GAP_MS
+    private var pause: View? = null
+
     override fun onServiceConnected() {
-        allRules = assets.list("rules").orEmpty()
-            .map { file -> Rules.parse(assets.open("rules/$file").bufferedReader().use { it.readText() }) }
-            .associateBy { it.packageName }
+        allRules = Budget.loadRules(this).values.associateBy { it.packageName }
+        // Each app's taper starts counting weeks from the first time the gate runs with it.
+        allRules.values.filter { it.taper != null }.forEach { Budget.startDay(this, it.packageName) }
         Watchdog.schedule(this)
     }
 
@@ -64,6 +79,7 @@ class GateService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        hidePause()
         Watchdog.alertOff(this)
         return super.onUnbind(intent)
     }
@@ -74,6 +90,7 @@ class GateService : AccessibilityService() {
         if (app == null || !::rules.isInitialized || app !== rules) {
             // Left a watched app or switched to another one: start fresh.
             reelKey = null; blockStreak = 0; blocksInRow = 0; lastSummary = ""; lastScreenRule = null
+            if (app == null) hidePause() // don't leave the pause screen over the home screen
         }
         rules = app ?: return
         val probe = LiveProbe(root)
@@ -131,16 +148,20 @@ class GateService : AccessibilityService() {
         }
         when (verdict.decision) {
             Decision.ALLOW -> { reelKey = null; lastScreenRule = verdict.rule?.name }
-            Decision.REFRESH -> { reelKey = null; lastScreenRule = verdict.rule?.name; handleFeedReel(verdict.rule!!, root) }
+            Decision.REFRESH -> {
+                reelKey = null; lastScreenRule = verdict.rule?.name
+                if (!spend()) handleFeedReel(verdict.rule!!, root)
+            }
             Decision.ONE_REEL -> {
                 val key = verdict.reelKey!!
                 when (reelKey) {
                     null -> reelKey = key
                     key -> Unit
-                    else -> if (verdict.rule?.allowSwipe == true) reelKey = key else block("swiped to another reel", root)
+                    else -> if (verdict.rule?.allowSwipe == true || spend()) reelKey = key else block("swiped to another reel", root)
                 }
             }
             Decision.BLOCK -> {
+                if (spend()) { blockStreak = 0; return }
                 // Screens are half-built mid-transition; act only if two checks in a row say BLOCK.
                 if (++blockStreak >= (verdict.rule?.confirmChecks ?: rules.confirmChecks)) block("screen not allowed: ${verdict.rule?.name ?: "unknown"}", root)
                 else schedule(RECHECK_MS)
@@ -166,6 +187,106 @@ class GateService : AccessibilityService() {
         }
         Log.i(TAG, "block #${blocksInRow - 1} ($action): $why")
         schedule(RECHECK_MS)
+        offerPause()
+    }
+
+    /**
+     * In a session started from the pause screen, with time left today: count the time and let the
+     * content stay. Ticks every second so time keeps counting while a video just plays.
+     */
+    private fun spend(): Boolean {
+        val plan = rules.taper ?: return false
+        val pkg = rules.packageName
+        val now = SystemClock.uptimeMillis()
+        if (sessionPkg != pkg || now - lastSpendAt > SESSION_GAP_MS) {
+            sessionPkg = null
+            return false
+        }
+        Budget.addUsed(this, pkg, (now - lastSpendAt).coerceAtMost(MAX_SPEND_TICK_MS))
+        lastSpendAt = now
+        if (Budget.remainingMs(this, pkg, plan) <= 0) {
+            sessionPkg = null
+            toastUsedUp()
+            return false
+        }
+        schedule(SPEND_TICK_MS)
+        return true
+    }
+
+    /** After a block: if there is time left today, offer it, behind a pause (one sec style friction). */
+    private fun offerPause() {
+        val plan = rules.taper ?: return
+        val pkg = rules.packageName
+        val left = Budget.remainingMs(this, pkg, plan)
+        if (left <= 0) return toastUsedUp()
+        if (pause == null) showPause(pkg, left, Budget.week(this, pkg), plan.weeks)
+    }
+
+    private fun toastUsedUp() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastUsedUpToastAt < USED_UP_TOAST_GAP_MS) return
+        lastUsedUpToastAt = now
+        Toast.makeText(this, "Today's time is used up. See you tomorrow.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showPause(pkg: String, leftMs: Long, week: Int, weeks: Int) {
+        val minutesLeft = (leftMs + 59_999) / 60_000
+        val pad = (24 * resources.displayMetrics.density).toInt()
+        val continueButton = Button(this).apply { isEnabled = false }
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(Color.BLACK)
+            addView(TextView(this@GateService).apply {
+                text = "Pause.\n\nDo you really want this right now?\n\n" +
+                    "$minutesLeft min left today · week $week of $weeks"
+                setTextColor(Color.WHITE)
+                textSize = 20f
+                gravity = Gravity.CENTER
+            })
+            addView(Button(this@GateService).apply {
+                text = "Close"
+                setOnClickListener { hidePause() }
+            })
+            addView(continueButton)
+        }
+        // Not focusable: the app below stays the active window, so leaving it still hides the pause.
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.OPAQUE,
+        )
+        getSystemService(WindowManager::class.java).addView(view, lp)
+        pause = view
+
+        var seconds = PAUSE_SECONDS
+        val countdown = object : Runnable {
+            override fun run() {
+                if (pause !== view) return
+                if (seconds > 0) {
+                    continueButton.text = "Continue in ${seconds--} s"
+                    handler.postDelayed(this, 1000)
+                } else {
+                    continueButton.text = "Continue"
+                    continueButton.isEnabled = true
+                }
+            }
+        }
+        countdown.run()
+        continueButton.setOnClickListener {
+            sessionPkg = pkg
+            lastSpendAt = SystemClock.uptimeMillis()
+            hidePause()
+            Toast.makeText(this, "$minutesLeft min left today. Open it again.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun hidePause() {
+        pause?.let { getSystemService(WindowManager::class.java).removeView(it) }
+        pause = null
     }
 
     /**
@@ -259,5 +380,12 @@ class GateService : AccessibilityService() {
         private const val REFRESH_WINDOW_MS = 4000L
         private const val ESCALATE_WINDOW_MS = 2000L
         private const val MAX_NODES = 3000
+        /** one sec's delay length, from the PNAS 2023 study. */
+        private const val PAUSE_SECONDS = 10
+        private const val SPEND_TICK_MS = 1000L
+        private const val MAX_SPEND_TICK_MS = 2000L
+        /** Away from blocked content this long ends the session; coming back shows the pause again. */
+        private const val SESSION_GAP_MS = 120_000L
+        private const val USED_UP_TOAST_GAP_MS = 60_000L
     }
 }

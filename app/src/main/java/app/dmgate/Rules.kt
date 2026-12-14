@@ -41,6 +41,8 @@ data class Rules(
     val confirmChecks: Int = 2,
     /** What a screen that matches no rule gets. */
     val defaultDecision: Decision = Decision.BLOCK,
+    /** Shrinking daily time for content that would be blocked; null = always blocked. */
+    val taper: TaperPlan? = null,
 ) {
     companion object {
         fun parse(json: String): Rules {
@@ -58,6 +60,7 @@ data class Rules(
                 root.strings("escapeTabTexts"),
                 root.optInt("confirmChecks", 2).coerceAtLeast(1),
                 default,
+                root.optJSONObject("taper")?.let { TaperPlan(it.getInt("startMinutes"), it.getInt("weeks")) },
             )
         }
 

@@ -3,6 +3,7 @@
   "inboxUrl": "https://www.instagram.com/direct/inbox/",
   "escapeTabId": "feed_tab",
   "defaultDecision": "ALLOW",
+  "taper": { "startMinutes": 120, "weeks": 12 },
   "screens": [
     {
       "name": "reel_sent_in_dm",

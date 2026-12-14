@@ -3,6 +3,7 @@
   "defaultDecision": "BLOCK",
   "confirmChecks": 3,
   "escapeTabTexts": ["Inbox", "Beérkezett", "Üzenetek"],
+  "taper": { "startMinutes": 120, "weeks": 12 },
   "screens": [
     {
       "name": "chat",
